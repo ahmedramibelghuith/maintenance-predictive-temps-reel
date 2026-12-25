@@ -1,0 +1,38 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: equipements
+    folder: Maintenance
+    interval: 1m
+    rules:
+      - uid: machine-critique
+        title: Machine en état critique
+        condition: seuil
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: "{{ $labels.machine_id }} : score de santé de {{ $values.score.Value }}"
+        labels:
+          severite: critique
+        data:
+          - refId: score
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: entrepot
+            model:
+              refId: score
+              format: table
+              rawQuery: true
+              rawSql: >-
+                SELECT machine_id, round(score_sante)::double precision AS score
+                FROM etat_machines
+                WHERE source = 'TURBINE' AND statut <> 'APPRENTISSAGE'
+          - refId: seuil
+            relativeTimeRange: { from: 0, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: seuil
+              type: threshold
+              expression: score
+              conditions:
+                - evaluator: { type: lt, params: [40] }

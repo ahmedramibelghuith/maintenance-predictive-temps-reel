@@ -1,0 +1,127 @@
+# Maintenance prédictive temps réel
+
+Pipeline qui ingère les mesures de capteurs industriels, détecte les anomalies au fil de l'eau et affiche l'état du parc de machines.
+
+Kafka · Spark Structured Streaming (Scala) · Java 17 · Airflow · PostgreSQL · S3 · Grafana · Docker Compose
+
+## Architecture
+
+```mermaid
+flowchart LR
+    D[(C-MAPSS<br/>AI4I 2020)] --> P[Producteur<br/>Java]
+    P -->|capteurs.mesures| K{{Kafka}}
+    K --> S[Spark<br/>Structured Streaming]
+    S -->|capteurs.anomalies<br/>capteurs.rejets| K
+    S -->|états, anomalies, agrégats| PG[(PostgreSQL)]
+    S -->|Parquet brut| S3[(S3)]
+    A[Airflow] -->|spark-submit| B[Spark batch]
+    S3 --> B
+    B --> S3
+    B --> PG
+    A -->|contrôles, indicateurs, purge| PG
+    PG --> G[Grafana]
+```
+
+| Dossier | Contenu |
+|---|---|
+| [producteur/](producteur/) | Simulateur de parc en Java : rejoue les jeux de données dans Kafka |
+| [traitement/](traitement/) | Flux temps réel et traitement quotidien en Scala |
+| [airflow/](airflow/) | DAGs de supervision, d'indicateurs et d'historisation |
+| [postgres/](postgres/) | Rôles et schéma |
+| [grafana/](grafana/) | Source de données, tableau de bord et alerte provisionnés |
+| [docker/](docker/) | Dockerfile multi-étapes commun aux trois images |
+
+## Démarrage
+
+Prérequis : Docker avec environ 8 Go de mémoire, `make` (`sudo apt install make`), `curl`, `openssl` et `python3`.
+
+```bash
+make demarrer   # crée .env, télécharge les données, construit et lance tout
+make etat
+```
+
+| Service | Adresse | Identifiants (dans `.env`) |
+|---|---|---|
+| Grafana | http://localhost:3000 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` |
+| Airflow | http://localhost:8091 | `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
+| Spark | http://localhost:8090 | |
+| Console S3 | http://localhost:9001 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
+| Kafka UI | http://localhost:8092 | `docker compose --profile outils up -d kafka-ui` |
+
+`make` sans argument liste les autres commandes. `make arreter` conserve les données, `make nettoyer` les supprime.
+
+## Données
+
+| Source | Utilisation |
+|---|---|
+| [NASA C-MAPSS](https://data.nasa.gov/dataset/cmapss-jet-engine-simulated-data), sous-ensembles FD001 et FD003 | 200 moteurs suivis jusqu'à la panne. Chaque turbine simulée enchaîne plusieurs de ces vies. |
+| [AI4I 2020](https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset) (UCI, CC BY 4.0) | 10 000 relevés de machines-outils avec pannes étiquetées |
+
+FD002 et FD004 sont écartés : ils mélangent six régimes de vol, et il faudrait normaliser par régime avant de comparer une mesure à sa référence.
+
+Le producteur fausse aussi 1 % des relevés de turbine (`TAUX_PICS`) de 0,5 à 3 %, pour simuler des défauts de capteur.
+
+## Détection
+
+**Turbines : approche statistique.** Chaque moteur apprend sa référence (moyenne et écart-type par capteur) sur ses 30 premiers cycles. Ensuite :
+
+- `PIC` : la valeur s'écarte de plus de 8 écarts-types de la moyenne mobile exponentielle ;
+- `DERIVE` : la moyenne mobile d'au moins 3 capteurs s'écarte de plus de 3 écarts-types de la référence.
+
+Le score de santé, de 0 à 100, décroît avec l'écart moyen des tendances à la référence.
+
+**Machines-outils : règles physiques.** Les limites publiées avec AI4I : `DISSIPATION_THERMIQUE`, `PUISSANCE`, `SURCHARGE`, plus `USURE_OUTIL` à partir de 200 minutes.
+
+L'état de chaque machine est conservé par `flatMapGroupsWithState`. Le détecteur lui-même ne dépend pas de Spark, ce qui permet de le tester seul.
+
+### Résultats
+
+Mesurés par le DAG `indicateurs_detection` sur une exécution d'une quinzaine de minutes, avec les réglages par défaut :
+
+| Indicateur | Valeur | Cas observés |
+|---|---|---|
+| Turbines : pannes précédées d'une alerte de dérive | 100 % | 28 |
+| Turbines : avance médiane de l'alerte | 39,5 cycles | 28 |
+| Pics : rappel | 66 % | 59 |
+| Pics : précision | 52 % | 75 |
+| Machines-outils : rappel | 88 % | 162 |
+| Machines-outils : précision | 100 % | 143 |
+
+L'effectif reste faible et les valeurs bougent d'une exécution à l'autre. Une partie des pics injectés est de l'ordre du bruit de mesure, donc indétectable. Les pannes d'usinage manquées sont surtout des ruptures par usure : dans AI4I, 52 pannes sur 339 ne relèvent d'aucune des trois règles, dont 43 dues à l'usure de l'outil.
+
+Une mesure apparaît dans PostgreSQL au bout de 10 à 20 secondes environ sur un poste à 12 cœurs.
+
+## Choix techniques
+
+- **Reprise sans doublon.** Spark peut rejouer un micro-lot après un arrêt. Toutes les écritures PostgreSQL passent par `INSERT ... ON CONFLICT` sur une clé naturelle (machine, vie, cycle). Le topic `capteurs.anomalies` est livré au moins une fois.
+- **Ordre par machine.** L'identifiant de la machine sert de clé Kafka.
+- **Messages invalides.** Ils partent dans `capteurs.rejets` avec le motif du rejet.
+- **Purge prudente.** Airflow supprime les données détaillées de plus de 30 jours seulement si leur archivage sur S3 a été contrôlé.
+- **Vérité terrain séparée.** Les pannes réelles et les pics injectés servent à l'évaluation. Le détecteur ne les lit jamais.
+
+## DAGs
+
+| DAG | Fréquence | Rôle |
+|---|---|---|
+| `supervision_flux` | 10 min | Échoue si le flux s'arrête ou si une machine devient muette |
+| `indicateurs_detection` | 1 h | Compare les alertes aux pannes réelles |
+| `historique_quotidien` | 1 h 30 chaque nuit | Compacte la veille sur S3, calcule le résumé journalier, contrôle, purge |
+
+## Configuration
+
+Tous les réglages et secrets sont des variables d'environnement, décrites dans [.env.example](.env.example). `make env` génère un `.env` ignoré par Git.
+
+En local, S3 est fourni par RustFS. Pour utiliser AWS, vider `S3_ENDPOINT` et `COMPOSE_PROFILES`, puis renseigner `S3_BUCKET`, `AWS_REGION` et les clés d'accès.
+
+## Tests
+
+```bash
+make test        # tests Java et Scala
+make test-dags   # chargement des DAGs
+```
+
+## Limites
+
+- Un seul broker Kafka et un seul worker Spark, pour tenir sur un poste. Le topic principal a six partitions.
+- La référence est apprise en début de vie : un moteur déjà dégradé à sa mise en service passerait inaperçu.
+- Dans C-MAPSS, tous les moteurs finissent en panne. Le taux de fausses alertes de dérive sur des machines saines n'est donc pas mesuré.

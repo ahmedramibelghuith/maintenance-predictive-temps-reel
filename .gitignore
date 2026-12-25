@@ -1,0 +1,10 @@
+.env
+donnees/*
+!donnees/.gitkeep
+target/
+__pycache__/
+.idea/
+.vscode/
+.bsp/
+.metals/
+*.iml

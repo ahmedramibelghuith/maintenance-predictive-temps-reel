@@ -1,0 +1,295 @@
+name: maintenance-predictive
+
+x-spark: &spark
+  image: maintenance/spark:1.0.0
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: spark
+  restart: unless-stopped
+
+x-acces-donnees: &acces-donnees
+  POSTGRES_HOTE: postgres
+  POSTGRES_DB: ${POSTGRES_DB}
+  POSTGRES_USER: ${POSTGRES_USER}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?lancer make env}
+  S3_ENDPOINT: ${S3_ENDPOINT}
+  S3_BUCKET: ${S3_BUCKET}
+  AWS_REGION: ${AWS_REGION}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+
+x-airflow: &airflow
+  image: maintenance/airflow:1.0.0
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: airflow
+  environment: &airflow-env
+    <<: *acces-donnees
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: 4
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@postgres/airflow
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+    AIRFLOW__WEBSERVER__WORKERS: 2
+    AIRFLOW_CONN_ENTREPOT: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    RETENTION_JOURS: ${RETENTION_JOURS}
+    CYCLES_REFERENCE: ${CYCLES_REFERENCE}
+    ALERTE_WEBHOOK_URL: ${ALERTE_WEBHOOK_URL}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - airflow-logs:/opt/airflow/logs
+
+services:
+  # ---------- Ingestion ----------
+  kafka:
+    image: apache/kafka:3.8.1
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLEUR
+      KAFKA_LISTENERS: INTERNE://:29092,HOTE://:9092,CONTROLEUR://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNE://kafka:29092,HOTE://localhost:${PORT_KAFKA}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNE:PLAINTEXT,HOTE:PLAINTEXT,CONTROLEUR:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNE
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    ports:
+      - 127.0.0.1:${PORT_KAFKA}:9092
+    volumes:
+      - kafka-donnees:/var/lib/kafka/data
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:3.8.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./scripts/creer_topics.sh:/creer_topics.sh:ro
+    command: bash /creer_topics.sh
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    profiles: [outils]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    ports:
+      - 127.0.0.1:${PORT_KAFKA_UI}:8080
+
+  producteur:
+    image: maintenance/producteur:1.0.0
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: producteur
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      DOSSIER_DONNEES: /donnees
+      NB_TURBINES: ${NB_TURBINES}
+      NB_MACHINES_OUTILS: ${NB_MACHINES_OUTILS}
+      INTERVALLE_MS: ${INTERVALLE_MS}
+      TAUX_PICS: ${TAUX_PICS}
+    volumes:
+      - ./donnees:/donnees:ro
+
+  # ---------- Stockage ----------
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?lancer make env}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    ports:
+      - 127.0.0.1:${PORT_POSTGRES}:5432
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+      - postgres-donnees:/var/lib/postgresql/data
+    healthcheck:
+      # -h évite de répondre pendant l'initialisation, où le serveur n'écoute que sur la socket
+      test: pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  s3:
+    image: rustfs/rustfs:1.1.0
+    profiles: [s3-local]
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_REGION: ${AWS_REGION}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY}
+    ports:
+      - 127.0.0.1:${PORT_S3}:9000
+      - 127.0.0.1:${PORT_S3_CONSOLE}:9001
+    volumes:
+      - s3-donnees:/data
+
+  s3-init:
+    image: amazon/aws-cli:2.44.8
+    profiles: [s3-local]
+    depends_on:
+      - s3
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${AWS_REGION}
+      AWS_ENDPOINT_URL: ${S3_ENDPOINT}
+      S3_BUCKET: ${S3_BUCKET}
+    volumes:
+      - ./scripts/creer_bucket.sh:/creer_bucket.sh:ro
+    entrypoint: ["bash", "/creer_bucket.sh"]
+
+  # ---------- Traitement ----------
+  spark-master:
+    <<: *spark
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
+    ports:
+      - 127.0.0.1:${PORT_SPARK}:8080
+    healthcheck:
+      test: bash -c '</dev/tcp/spark-master/7077'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  spark-worker:
+    <<: *spark
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --cores 4 --memory 2g spark://spark-master:7077
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      <<: *acces-donnees
+    volumes:
+      - checkpoints:/checkpoints
+
+  flux:
+    <<: *spark
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master=spark://spark-master:7077
+      - --name=maintenance-temps-reel
+      - --class=com.maintenance.flux.PipelineTempsReel
+      - --driver-memory=1g
+      - --executor-memory=1200m
+      - --conf=spark.cores.max=2
+      - --conf=spark.sql.shuffle.partitions=4
+      - --conf=spark.sql.streaming.metricsEnabled=true
+      - /opt/spark/app/traitement.jar
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      spark-worker:
+        condition: service_started
+      s3-init:
+        condition: service_completed_successfully
+        required: false
+    environment:
+      <<: *acces-donnees
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      DOSSIER_CHECKPOINTS: /checkpoints
+      CYCLES_REFERENCE: ${CYCLES_REFERENCE}
+      LISSAGE_EWMA: ${LISSAGE_EWMA}
+      SEUIL_PIC: ${SEUIL_PIC}
+      SEUIL_DERIVE: ${SEUIL_DERIVE}
+      CAPTEURS_DERIVE_MIN: ${CAPTEURS_DERIVE_MIN}
+    volumes:
+      - checkpoints:/checkpoints
+
+  # ---------- Orchestration ----------
+  airflow-init:
+    <<: *airflow
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    command: version
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-webserver:
+    <<: *airflow
+    command: webserver
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    ports:
+      - 127.0.0.1:${PORT_AIRFLOW}:8080
+    healthcheck:
+      test: curl -fs http://localhost:8080/health
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # ---------- Supervision ----------
+  grafana:
+    image: grafana/grafana:11.3.1
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_DEFAULT_THEME: dark
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/supervision.json
+      POSTGRES_DB: ${POSTGRES_DB}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    ports:
+      - 127.0.0.1:${PORT_GRAFANA}:3000
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-donnees:/var/lib/grafana
+
+volumes:
+  kafka-donnees:
+  postgres-donnees:
+  s3-donnees:
+  checkpoints:
+  airflow-logs:
+  grafana-donnees:
