@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" role="img" aria-labelledby="titre" font-family="Segoe UI, Helvetica, Arial, sans-serif" text-anchor="middle">
+  <title id="titre">Predictive maintenance pipeline architecture</title>
+  <defs>
+    <marker id="fleche" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="998" height="438" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+
+  <g fill="none" stroke="#57606a" stroke-width="1.6" marker-end="url(#fleche)">
+    <path d="M160 80H218"/>
+    <path d="M360 80H458"/>
+    <path d="M600 68H718"/>
+    <path d="M720 94H602"/>
+    <path d="M750 110V232H602"/>
+    <path d="M865 110V208"/>
+    <path d="M460 240H362"/>
+    <path d="M530 350V272"/>
+    <path d="M600 380H788"/>
+    <path d="M815 350V306H575V272"/>
+    <path d="M865 350V272" marker-start="url(#fleche)"/>
+  </g>
+
+  <g stroke-width="1.5">
+    <g fill="#f6f8fa" stroke="#8c959f">
+      <rect x="20" y="50" width="140" height="60" rx="8"/>
+      <rect x="220" y="50" width="140" height="60" rx="8"/>
+    </g>
+    <rect x="460" y="50" width="140" height="60" rx="8" fill="#fff1e5" stroke="#bc4c00"/>
+    <g fill="#fff8c5" stroke="#9a6700">
+      <rect x="720" y="50" width="220" height="60" rx="8"/>
+      <rect x="790" y="350" width="150" height="60" rx="8"/>
+    </g>
+    <g fill="#ddf4ff" stroke="#0969da">
+      <rect x="460" y="210" width="140" height="60" rx="8"/>
+      <rect x="790" y="210" width="150" height="60" rx="8"/>
+    </g>
+    <g fill="#dafbe1" stroke="#1a7f37">
+      <rect x="220" y="210" width="140" height="60" rx="8"/>
+      <rect x="460" y="350" width="140" height="60" rx="8"/>
+    </g>
+  </g>
+
+  <g fill="#1f2328" font-size="15" font-weight="600">
+    <text x="90" y="76">Data</text>
+    <text x="290" y="76">Producer</text>
+    <text x="530" y="76">Kafka</text>
+    <text x="830" y="76">Spark Structured Streaming</text>
+    <text x="290" y="236">Grafana</text>
+    <text x="530" y="236">PostgreSQL</text>
+    <text x="865" y="236">S3</text>
+    <text x="530" y="376">Airflow</text>
+    <text x="865" y="376">Spark batch</text>
+  </g>
+  <g fill="#57606a" font-size="13">
+    <text x="90" y="96">C-MAPSS, AI4I</text>
+    <text x="290" y="96">Java</text>
+    <text x="530" y="96">3 topics</text>
+    <text x="830" y="96">Scala, real time</text>
+    <text x="290" y="256">monitoring</text>
+    <text x="530" y="256">warehouse</text>
+    <text x="865" y="256">local or AWS</text>
+    <text x="530" y="396">scheduling</text>
+    <text x="865" y="396">Scala, daily</text>
+
+    <text x="409" y="70">readings</text>
+    <text x="660" y="58">readings</text>
+    <text x="660" y="114">anomalies, rejects</text>
+    <text x="676" y="207">states, anomalies,</text>
+    <text x="676" y="223">aggregates</text>
+    <text x="694" y="298">daily summary</text>
+    <text x="694" y="372">spark-submit</text>
+    <g text-anchor="start">
+      <text x="875" y="164">raw Parquet</text>
+      <text x="875" y="315">reads, compacts</text>
+    </g>
+    <text x="520" y="315" text-anchor="end">checks, metrics, purge</text>
+  </g>
+</svg>

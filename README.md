@@ -1,130 +1,150 @@
-# Maintenance prédictive temps réel
+# Real-Time Predictive Maintenance
 
-Pipeline qui ingère les mesures de capteurs industriels, détecte les anomalies au fil de l'eau et affiche l'état du parc de machines.
+**English** | [Français](README.fr.md)
 
-Kafka · Spark Structured Streaming (Scala) · Java 17 · Airflow · PostgreSQL · S3 · Grafana · Docker Compose
+![Grafana dashboard: fleet status, health per machine, anomalies and detection quality](docs/tableau-de-bord.png)
 
-![Tableau de bord Grafana : état du parc, santé par machine, anomalies et qualité de la détection](docs/tableau-de-bord.png)
+## About
+
+A streaming data pipeline that ingests industrial sensor readings, detects anomalies as they happen and shows the health of every machine on a live dashboard.
+
+It replays two public datasets, NASA turbofan engines run to failure and labelled milling machine records, as if they came from a fleet of 15 machines. Each turbine learns its own normal behaviour, so failures are flagged ahead of time without training on past breakdowns.
+
+The code, configuration and dashboard are in French. The identifiers you will meet are translated below.
+
+## Tools
+
+| Tool | Role |
+|---|---|
+| Apache Kafka 3.8 | Carries readings, anomalies and rejected messages |
+| Apache Spark 3.5 (Scala) | Stateful stream processing and the daily batch job |
+| Java 17 | Machine fleet simulator and Kafka producer |
+| Apache Airflow 2.10 (Python) | Monitoring, quality metrics, daily archiving and purge |
+| PostgreSQL 16 | Machine states, anomalies, aggregates |
+| S3 (RustFS locally, or AWS) | Raw and compacted history in Parquet |
+| Grafana 11 | Dashboard and alerting |
+| Docker Compose | Runs the whole platform on one machine |
+| Maven, JUnit, ScalaTest, GitHub Actions | Build, tests and CI |
 
 ## Architecture
 
-![Architecture : le producteur envoie les mesures dans Kafka, Spark les traite et alimente PostgreSQL et S3, Airflow orchestre le traitement quotidien, Grafana affiche les résultats](docs/architecture.svg)
+![Architecture: the producer sends readings to Kafka, Spark processes them and writes to PostgreSQL and S3, Airflow runs the daily job, Grafana displays the results](docs/architecture.en.svg)
 
-| Dossier | Contenu |
+| Folder | Content |
 |---|---|
-| [producteur/](producteur/) | Simulateur de parc en Java : rejoue les jeux de données dans Kafka |
-| [traitement/](traitement/) | Flux temps réel et traitement quotidien en Scala |
-| [airflow/](airflow/) | DAGs de supervision, d'indicateurs et d'historisation |
-| [postgres/](postgres/) | Rôles et schéma |
-| [grafana/](grafana/) | Source de données, tableau de bord et alerte provisionnés |
-| [docker/](docker/) | Dockerfile multi-étapes commun aux trois images |
+| [producteur/](producteur/) | Fleet simulator in Java: replays the datasets into Kafka |
+| [traitement/](traitement/) | Streaming job and daily batch in Scala |
+| [airflow/](airflow/) | Monitoring, metrics and archiving DAGs |
+| [postgres/](postgres/) | Roles and schema |
+| [grafana/](grafana/) | Provisioned data source, dashboard and alert |
+| [docker/](docker/) | Multi-stage Dockerfile shared by the three images |
 
-## Démarrage
+## Getting started
 
-Prérequis : Docker avec environ 8 Go de mémoire, `make` (`sudo apt install make`), `curl`, `openssl` et `python3`.
+You need Docker with about 8 GB of memory, `make` (`sudo apt install make`), `curl`, `openssl` and `python3`.
 
 ```bash
-make demarrer   # crée .env, télécharge les données, construit et lance tout
-make etat
+make demarrer   # creates .env, downloads the data, builds and starts everything
+make etat       # shows container status
 ```
 
-| Service | Adresse | Identifiants (dans `.env`) |
+| Service | Address | Credentials (in `.env`) |
 |---|---|---|
 | Grafana | http://localhost:3000 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` |
 | Airflow | http://localhost:8091 | `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
 | Spark | http://localhost:8090 | |
-| Console S3 (mode local) | http://localhost:9001 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
+| S3 console (local mode) | http://localhost:9001 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
 | Kafka UI | http://localhost:8092 | `docker compose --profile outils up -d kafka-ui` |
 
-`make` sans argument liste les autres commandes. `make arreter` conserve les données, `make nettoyer` les supprime.
+Run `make` on its own to list the other commands. `make arreter` stops everything and keeps the data, `make nettoyer` deletes it.
 
-## Données
+## Data
 
-| Source | Utilisation |
+| Source | Use |
 |---|---|
-| [NASA C-MAPSS](https://data.nasa.gov/dataset/cmapss-jet-engine-simulated-data), sous-ensembles FD001 et FD003 | 200 moteurs suivis jusqu'à la panne. Chaque turbine simulée enchaîne plusieurs de ces vies. |
-| [AI4I 2020](https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset) (UCI, CC BY 4.0) | 10 000 relevés de machines-outils avec pannes étiquetées |
+| [NASA C-MAPSS](https://data.nasa.gov/dataset/cmapss-jet-engine-simulated-data), subsets FD001 and FD003 | 200 engines run to failure. Each simulated turbine goes through several of these lives. |
+| [AI4I 2020](https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset) (UCI, CC BY 4.0) | 10,000 milling machine records with labelled failures |
 
-FD002 et FD004 sont écartés : ils mélangent six régimes de vol, et il faudrait normaliser par régime avant de comparer une mesure à sa référence.
+FD002 and FD004 are left out: they mix six flight regimes, so readings would have to be normalised per regime before being compared to a baseline.
 
-Le producteur fausse aussi 1 % des relevés de turbine (`TAUX_PICS`) de 0,5 à 3 %, pour simuler des défauts de capteur.
+The producer also distorts 1% of turbine readings (`TAUX_PICS`) by 0.5 to 3% to simulate sensor faults.
 
-## Détection
+## Detection
 
-**Turbines : approche statistique.** Chaque moteur apprend sa référence (moyenne et écart-type par capteur) sur ses 30 premiers cycles. Ensuite :
+**Turbines: statistical approach.** Each engine learns its baseline (mean and standard deviation per sensor) over its first 30 cycles. After that:
 
-- `PIC` : la valeur s'écarte de plus de 8 écarts-types de la moyenne mobile exponentielle ;
-- `DERIVE` : la moyenne mobile d'au moins 3 capteurs s'écarte de plus de 3 écarts-types de la référence.
+- `PIC` (spike): the value is more than 8 standard deviations away from the exponential moving average;
+- `DERIVE` (drift): the moving average of at least 3 sensors is more than 3 standard deviations away from the baseline.
 
-Le score de santé, de 0 à 100, décroît avec l'écart moyen des tendances à la référence.
+The health score, from 0 to 100, drops as sensor trends move away from the baseline.
 
-**Machines-outils : règles physiques.** Les limites publiées avec AI4I : `DISSIPATION_THERMIQUE`, `PUISSANCE`, `SURCHARGE`, plus `USURE_OUTIL` à partir de 200 minutes.
+**Milling machines: physical rules.** These use the limits published with AI4I: `DISSIPATION_THERMIQUE` (heat dissipation), `PUISSANCE` (power) and `SURCHARGE` (overstrain), plus `USURE_OUTIL` (tool wear) from 200 minutes.
 
-L'état de chaque machine est conservé par `flatMapGroupsWithState`. Le détecteur lui-même ne dépend pas de Spark, ce qui permet de le tester seul.
+Spark keeps the state of each machine with `flatMapGroupsWithState`. The detector itself does not depend on Spark, so it can be tested on its own.
 
-### Résultats
+### Results
 
-Mesurés par le DAG `indicateurs_detection` sur 1 h 10 d'exécution (environ 65 000 mesures), avec les réglages par défaut :
+Measured by the `indicateurs_detection` DAG over 1 h 10 min of execution (about 65,000 readings), with default settings:
 
-| Indicateur | Valeur | Cas observés |
+| Metric | Value | Cases |
 |---|---|---|
-| Turbines : pannes précédées d'une alerte de dérive | 100 % | 184 |
-| Turbines : avance médiane de l'alerte | 48,5 cycles | 184 |
-| Pics : rappel | 68 % | 373 |
-| Pics : précision | 49 % | 517 |
-| Machines-outils : rappel | 85 % | 735 |
-| Machines-outils : précision | 100 % | 623 |
+| Turbines: failures preceded by a drift alert | 100% | 184 |
+| Turbines: median warning time | 48.5 cycles | 184 |
+| Spikes: recall | 68% | 373 |
+| Spikes: precision | 49% | 517 |
+| Milling machines: recall | 85% | 735 |
+| Milling machines: precision | 100% | 623 |
 
-Une partie des pics injectés est de l'ordre du bruit de mesure, donc indétectable. Les pannes d'usinage manquées sont surtout des ruptures par usure : dans AI4I, 52 pannes sur 339 ne relèvent d'aucune des trois règles, dont 43 dues à l'usure de l'outil.
+Some injected spikes are no larger than measurement noise, so they cannot be detected. Missed milling failures are mostly tool wear: in AI4I, 52 of the 339 failures match none of the three rules, and 43 of those come from tool wear.
 
-Une mesure apparaît dans PostgreSQL au bout de 10 à 25 secondes environ sur un poste à 12 cœurs.
+A reading reaches PostgreSQL in roughly 10 to 25 seconds on a 12-core workstation.
 
-## Choix techniques
+## Design choices
 
-- **Reprise sans doublon.** Spark peut rejouer un micro-lot après un arrêt. Toutes les écritures PostgreSQL passent par `INSERT ... ON CONFLICT` sur une clé naturelle (machine, vie, cycle). Le topic `capteurs.anomalies` est livré au moins une fois.
-- **Ordre par machine.** L'identifiant de la machine sert de clé Kafka.
-- **Messages invalides.** Ils partent dans `capteurs.rejets` avec le motif du rejet.
-- **Purge prudente.** Airflow supprime les données détaillées de plus de 30 jours seulement si leur archivage sur S3 a été contrôlé.
-- **Vérité terrain séparée.** Les pannes réelles et les pics injectés servent à l'évaluation. Le détecteur ne les lit jamais.
+- **Recovery without duplicates.** Spark may replay a micro-batch after a crash. Every PostgreSQL write uses `INSERT ... ON CONFLICT` on a natural key (machine, life, cycle). The `capteurs.anomalies` topic is delivered at least once.
+- **Ordering per machine.** The machine ID is the Kafka key.
+- **Invalid messages.** They go to `capteurs.rejets` with the reason for rejection.
+- **Safe purge.** Airflow deletes detailed data older than 30 days only once its S3 archive has been checked.
+- **Separate ground truth.** Real failures and injected spikes are used for evaluation only. The detector never reads them.
 
 ## DAGs
 
-| DAG | Fréquence | Rôle |
+| DAG | Schedule | Role |
 |---|---|---|
-| `supervision_flux` | 10 min | Échoue si le flux s'arrête ou si une machine devient muette |
-| `indicateurs_detection` | 1 h | Compare les alertes aux pannes réelles |
-| `historique_quotidien` | 1 h 30 chaque nuit | Compacte la veille sur S3, calcule le résumé journalier, contrôle, purge |
+| `supervision_flux` | Every 10 min | Fails if the stream stops or a machine goes silent |
+| `indicateurs_detection` | Hourly | Compares alerts with real failures |
+| `historique_quotidien` | Daily at 01:30 UTC | Compacts the previous day on S3, computes the daily summary, checks it, purges |
 
 ## Configuration
 
-Tous les réglages et secrets sont des variables d'environnement, décrites dans [.env.example](.env.example). `make env` génère un `.env` ignoré par Git.
+All settings and secrets are environment variables, listed in [.env.example](.env.example). `make env` generates a `.env` file that Git ignores.
 
-### Stockage S3 : local ou AWS
+### S3 storage: local or AWS
 
-| Mode | Commande | Stockage |
+| Mode | Command | Storage |
 |---|---|---|
-| Local (par défaut) | `make env` | Conteneur RustFS, bucket créé automatiquement |
-| AWS | `make env S3=aws` | Bucket AWS existant, aucun conteneur S3 démarré |
+| Local (default) | `make env` | RustFS container, bucket created automatically |
+| AWS | `make env S3=aws` | Existing AWS bucket, no S3 container started |
 
-Pour AWS, les valeurs déjà présentes dans l'environnement sont reprises, les autres sont à compléter dans `.env` :
+For AWS, values already set in your environment are reused. Fill in the others in `.env`:
 
 ```bash
-export S3_BUCKET=mon-bucket AWS_REGION=eu-west-3 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+export S3_BUCKET=my-bucket AWS_REGION=eu-west-3 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
 make env S3=aws
 make demarrer
 ```
 
-L'utilisateur IAM doit pouvoir lister le bucket (`s3:ListBucket`) et lire, écrire et supprimer ses objets (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`).
+The IAM user must be able to list the bucket (`s3:ListBucket`) and read, write and delete its objects (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`).
 
-Le mode se choisit à l'installation. Les checkpoints Spark sont liés au bucket : pour en changer, repartir de zéro avec `make nettoyer`, puis supprimer `.env`.
+Choose the mode at install time. Spark checkpoints are tied to the bucket, so switching means starting over: run `make nettoyer`, then delete `.env`.
 
 ## Tests
 
 ```bash
-make test        # tests Java et Scala
-make test-dags   # chargement des DAGs
+make test        # Java and Scala tests
+make test-dags   # checks that the DAGs load
 ```
 
-## Licence
+## License
 
-Code sous licence [MIT](LICENSE). Les jeux de données ne sont pas inclus et gardent leurs propres conditions d'utilisation.
+The code is under the [MIT](LICENSE) license. The datasets are not included and keep their own terms of use.
