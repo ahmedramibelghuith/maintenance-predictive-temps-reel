@@ -1,11 +1,12 @@
 .DEFAULT_GOAL := aide
+S3 ?= local
 .PHONY: aide env donnees images demarrer arreter etat journaux test test-dags psql historique nettoyer
 
 aide: ## Affiche cette aide
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-env: ## Crée .env avec des secrets aléatoires
-	@bash scripts/creer_env.sh
+env: ## Crée .env avec des secrets aléatoires (S3=local ou S3=aws)
+	@bash scripts/creer_env.sh $(S3)
 
 donnees: ## Télécharge les jeux de données
 	@bash scripts/telecharger_donnees.sh

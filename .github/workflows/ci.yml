@@ -20,7 +20,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash scripts/creer_env.sh
-      - run: docker compose config --quiet
+      - name: Configuration avec S3 local
+        run: |
+          bash scripts/creer_env.sh local
+          docker compose config --quiet
+          docker compose config --services | grep -qx s3
+          rm .env
+      - name: Configuration avec AWS S3
+        env:
+          S3_BUCKET: bucket-test
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+        run: |
+          bash scripts/creer_env.sh aws
+          docker compose config --quiet
+          ! docker compose config --services | grep -qx s3
       - run: python3 -m compileall -q airflow
       - run: python3 -m json.tool grafana/dashboards/supervision.json > /dev/null

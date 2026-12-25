@@ -47,7 +47,7 @@ make etat
 | Grafana | http://localhost:3000 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` |
 | Airflow | http://localhost:8091 | `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
 | Spark | http://localhost:8090 | |
-| Console S3 | http://localhost:9001 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
+| Console S3 (mode local) | http://localhost:9001 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` |
 | Kafka UI | http://localhost:8092 | `docker compose --profile outils up -d kafka-ui` |
 
 `make` sans argument liste les autres commandes. `make arreter` conserve les données, `make nettoyer` les supprime.
@@ -113,7 +113,24 @@ Une mesure apparaît dans PostgreSQL au bout de 10 à 25 secondes environ sur un
 
 Tous les réglages et secrets sont des variables d'environnement, décrites dans [.env.example](.env.example). `make env` génère un `.env` ignoré par Git.
 
-En local, S3 est fourni par RustFS. Pour utiliser AWS, vider `S3_ENDPOINT` et `COMPOSE_PROFILES`, puis renseigner `S3_BUCKET`, `AWS_REGION` et les clés d'accès.
+### Stockage S3 : local ou AWS
+
+| Mode | Commande | Stockage |
+|---|---|---|
+| Local (par défaut) | `make env` | Conteneur RustFS, bucket créé automatiquement |
+| AWS | `make env S3=aws` | Bucket AWS existant, aucun conteneur S3 démarré |
+
+Pour AWS, les valeurs déjà présentes dans l'environnement sont reprises, les autres sont à compléter dans `.env` :
+
+```bash
+export S3_BUCKET=mon-bucket AWS_REGION=eu-west-3 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+make env S3=aws
+make demarrer
+```
+
+L'utilisateur IAM doit pouvoir lister le bucket (`s3:ListBucket`) et lire, écrire et supprimer ses objets (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`).
+
+Le mode se choisit à l'installation. Les checkpoints Spark sont liés au bucket : pour en changer, repartir de zéro avec `make nettoyer`, puis supprimer `.env`.
 
 ## Tests
 
