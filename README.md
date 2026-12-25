@@ -120,8 +120,6 @@ make test        # tests Java et Scala
 make test-dags   # chargement des DAGs
 ```
 
-## Limites
+## Licence
 
-- Un seul broker Kafka et un seul worker Spark, pour tenir sur un poste. Le topic principal a six partitions.
-- La référence est apprise en début de vie : un moteur déjà dégradé à sa mise en service passerait inaperçu.
-- Dans C-MAPSS, tous les moteurs finissent en panne. Le taux de fausses alertes de dérive sur des machines saines n'est donc pas mesuré.
+Code sous licence [MIT](LICENSE). Les jeux de données ne sont pas inclus et gardent leurs propres conditions d'utilisation.
