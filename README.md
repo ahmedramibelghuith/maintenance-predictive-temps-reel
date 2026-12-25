@@ -4,6 +4,8 @@ Pipeline qui ingère les mesures de capteurs industriels, détecte les anomalies
 
 Kafka · Spark Structured Streaming (Scala) · Java 17 · Airflow · PostgreSQL · S3 · Grafana · Docker Compose
 
+![Tableau de bord Grafana : état du parc, santé par machine, anomalies et qualité de la détection](docs/tableau-de-bord.png)
+
 ## Architecture
 
 ```mermaid
@@ -76,20 +78,20 @@ L'état de chaque machine est conservé par `flatMapGroupsWithState`. Le détect
 
 ### Résultats
 
-Mesurés par le DAG `indicateurs_detection` sur une exécution d'une quinzaine de minutes, avec les réglages par défaut :
+Mesurés par le DAG `indicateurs_detection` sur 1 h 10 d'exécution (environ 65 000 mesures), avec les réglages par défaut :
 
 | Indicateur | Valeur | Cas observés |
 |---|---|---|
-| Turbines : pannes précédées d'une alerte de dérive | 100 % | 28 |
-| Turbines : avance médiane de l'alerte | 39,5 cycles | 28 |
-| Pics : rappel | 66 % | 59 |
-| Pics : précision | 52 % | 75 |
-| Machines-outils : rappel | 88 % | 162 |
-| Machines-outils : précision | 100 % | 143 |
+| Turbines : pannes précédées d'une alerte de dérive | 100 % | 184 |
+| Turbines : avance médiane de l'alerte | 48,5 cycles | 184 |
+| Pics : rappel | 68 % | 373 |
+| Pics : précision | 49 % | 517 |
+| Machines-outils : rappel | 85 % | 735 |
+| Machines-outils : précision | 100 % | 623 |
 
-L'effectif reste faible et les valeurs bougent d'une exécution à l'autre. Une partie des pics injectés est de l'ordre du bruit de mesure, donc indétectable. Les pannes d'usinage manquées sont surtout des ruptures par usure : dans AI4I, 52 pannes sur 339 ne relèvent d'aucune des trois règles, dont 43 dues à l'usure de l'outil.
+Une partie des pics injectés est de l'ordre du bruit de mesure, donc indétectable. Les pannes d'usinage manquées sont surtout des ruptures par usure : dans AI4I, 52 pannes sur 339 ne relèvent d'aucune des trois règles, dont 43 dues à l'usure de l'outil.
 
-Une mesure apparaît dans PostgreSQL au bout de 10 à 20 secondes environ sur un poste à 12 cœurs.
+Une mesure apparaît dans PostgreSQL au bout de 10 à 25 secondes environ sur un poste à 12 cœurs.
 
 ## Choix techniques
 
