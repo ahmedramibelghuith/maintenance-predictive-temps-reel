@@ -8,21 +8,7 @@ Kafka · Spark Structured Streaming (Scala) · Java 17 · Airflow · PostgreSQL 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    D[(C-MAPSS<br/>AI4I 2020)] --> P[Producteur<br/>Java]
-    P -->|capteurs.mesures| K{{Kafka}}
-    K --> S[Spark<br/>Structured Streaming]
-    S -->|capteurs.anomalies<br/>capteurs.rejets| K
-    S -->|états, anomalies, agrégats| PG[(PostgreSQL)]
-    S -->|Parquet brut| S3[(S3)]
-    A[Airflow] -->|spark-submit| B[Spark batch]
-    S3 --> B
-    B --> S3
-    B --> PG
-    A -->|contrôles, indicateurs, purge| PG
-    PG --> G[Grafana]
-```
+![Architecture : le producteur envoie les mesures dans Kafka, Spark les traite et alimente PostgreSQL et S3, Airflow orchestre le traitement quotidien, Grafana affiche les résultats](docs/architecture.svg)
 
 | Dossier | Contenu |
 |---|---|
